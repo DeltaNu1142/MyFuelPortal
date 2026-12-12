@@ -101,3 +101,33 @@ def test_group_deliveries_by_tank_skips_unattributed_rows():
 
 def test_group_deliveries_by_tank_empty():
     assert api.group_deliveries_by_tank([]) == {}
+
+
+class _TimeoutSession:
+    """Stand-in session whose POST hangs past the timeout, like a portal that
+    doesn't serve /Delivery/History."""
+
+    def __init__(self) -> None:
+        self.timeout: float | None = None
+
+    def post(self, *args, **kwargs):
+        self.timeout = kwargs.get("timeout")
+        raise api.requests.exceptions.ReadTimeout("Read timed out.")
+
+
+def test_get_deliveries_timeout_raises_scrape_error():
+    # A hanging delivery page must surface as ScrapeError (a MyFuelPortalError)
+    # so the coordinator treats history as unavailable instead of failing the
+    # whole refresh, and it must use the shorter delivery timeout.
+    client = api.MyFuelPortalClient("https://portal.example.com", "user", "pw")
+    session = _TimeoutSession()
+    client._authenticated_session = lambda: session
+
+    try:
+        client.get_deliveries("12/01/2026", "12/11/2026")
+    except api.ScrapeError as err:
+        assert isinstance(err, api.MyFuelPortalError)
+        assert isinstance(err.__cause__, api.requests.exceptions.Timeout)
+    else:
+        raise AssertionError("expected ScrapeError")
+    assert session.timeout == api.DELIVERY_TIMEOUT
