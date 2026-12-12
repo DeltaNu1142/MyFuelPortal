@@ -48,6 +48,12 @@ ACCOUNT_PATH = "/"  # the post-login home page carries account-level info
 # Network timeout for every request, in seconds.
 TIMEOUT = 15
 
+# Shorter timeout for the OPTIONAL delivery-history request. Some
+# providers' portals (e.g. portal.blossmangas.com) don't serve /Delivery/History
+# and hang ~30 s before returning HTTP 500. Without this, the requests.Timeout
+# escaped as an unhandled error and failed the whole refresh (tanks included).
+DELIVERY_TIMEOUT = 8
+
 # Matches the first number in a string, tolerating thousands separators and a
 # decimal part: "Approximately 1,234.5 gallons" -> "1,234.5".
 _NUMBER_RE = re.compile(r"[\d,]+(?:\.\d+)?")
@@ -290,15 +296,22 @@ class MyFuelPortalClient:
         Auth bounce → AuthError; no rows → WARNING + empty list.
         """
         session = self._authenticated_session()
-        resp = session.post(
-            self._base + DELIVERY_HISTORY_PATH,
-            data={
-                "SelectedTankProduct": product,
-                "SelectedTank": tank,
-                "DateRange": f"{date_from} - {date_to}",
-            },
-            timeout=TIMEOUT,
-        )
+        try:
+            resp = session.post(
+                self._base + DELIVERY_HISTORY_PATH,
+                data={
+                    "SelectedTankProduct": product,
+                    "SelectedTank": tank,
+                    "DateRange": f"{date_from} - {date_to}",
+                },
+                timeout=DELIVERY_TIMEOUT,
+            )
+        except requests.RequestException as err:
+            # Surface as ScrapeError so the coordinator treats
+            # delivery history as unavailable instead of failing the update.
+            raise ScrapeError(
+                f"{DELIVERY_HISTORY_PATH} request failed: {err}"
+            ) from err
         if resp.status_code != 200:
             raise ScrapeError(
                 f"{DELIVERY_HISTORY_PATH} POST returned HTTP {resp.status_code}"
